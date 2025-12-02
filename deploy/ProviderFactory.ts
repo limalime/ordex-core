@@ -1,59 +1,52 @@
 import { HardhatRuntimeEnvironment } from 'hardhat/types'
 import { DeployFunction } from 'hardhat-deploy/types'
+
 import {
   deployWithVerify,
-  BOOK_MANAGER,
-  deployCreate3WithVerify,
-  SAFE_WALLET,
-  DEFAULT_BROKER_SHARE_RATIO,
-  TREASURY,
+  encodeInitialization,
+  formatSalt,
+  getChainId,
+  requireNetworkConfig,
 } from '../utils'
-import { getChain, isDevelopmentNetwork } from '@nomicfoundation/hardhat-viem/internal/chains'
-import { Address, encodeFunctionData } from 'viem'
-import { base } from 'viem/chains'
 
 const deployFunction: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
-  const { deployments, getNamedAccounts, network } = hre
-  const deployer = (await getNamedAccounts())['deployer'] as Address
-  const chain = await getChain(network.provider)
+  const { deployments, getNamedAccounts } = hre
+  const deployer = (await getNamedAccounts()).deployer
+  const chainId = await getChainId(hre)
+  const networkConfig = requireNetworkConfig(chainId)
 
   if (await deployments.getOrNull('ProviderFactory')) {
     return
   }
 
-  const bookManager = BOOK_MANAGER[chain.id]
-  const defaultBrokerShareRatio = DEFAULT_BROKER_SHARE_RATIO[chain.id]
-
-  let owner: Address = '0x'
-  let treasury: Address = '0x'
-  if (chain.testnet || isDevelopmentNetwork(chain.id)) {
-    owner = treasury = deployer
-  } else {
-    owner = SAFE_WALLET[chain.id] // Safe
-    treasury = TREASURY[chain.id]
-    if (owner == undefined) {
-      throw new Error('Unknown chain')
-    }
+  const bookManager =
+    networkConfig.bookManager ?? (await deployments.getOrNull('BookManager'))?.address
+  if (!bookManager) {
+    throw new Error('BookManager address is required before deploying ProviderFactory')
   }
 
+  const defaultBrokerShareRatio = networkConfig.defaultBrokerShareRatio ?? 700000n
+
+  const owner = networkConfig.safeWallet ?? deployer
+  const treasury = networkConfig.treasury ?? deployer
+
   const implementation = (await deployWithVerify(hre, 'ProviderFactory_Implementation', [], {
-    contract: 'ProviderFactory',
-  })) as Address
+    contract: 'src/ProviderFactory.sol:ProviderFactory',
+    from: deployer,
+  })) as string
+
   const providerFactoryArtifact = await hre.artifacts.readArtifact('ProviderFactory')
-  const initData = encodeFunctionData({
-    abi: providerFactoryArtifact.abi,
-    functionName: '__ProviderFactory_init',
-    args: [owner, bookManager, treasury, defaultBrokerShareRatio],
+  const initData = encodeInitialization(providerFactoryArtifact.abi, '__ProviderFactory_init', [
+    owner,
+    bookManager,
+    treasury,
+    defaultBrokerShareRatio,
+  ])
+  const providerFactory = await deployWithVerify(hre, 'ProviderFactory_Proxy', [implementation, initData], {
+    contract: '@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol:ERC1967Proxy',
+    deterministicDeployment: formatSalt(0xfffn),
+    from: deployer,
   })
-  const providerFactory = await deployCreate3WithVerify(
-    deployer,
-    0xfffn,
-    'ProviderFactory_Proxy',
-    [implementation, initData],
-    {
-      contract: 'ERC1967Proxy',
-    },
-  )
   await deployments.save('ProviderFactory', {
     address: providerFactory,
     abi: providerFactoryArtifact.abi,

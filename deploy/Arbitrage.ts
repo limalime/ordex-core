@@ -1,29 +1,30 @@
 import { HardhatRuntimeEnvironment } from 'hardhat/types'
 import { DeployFunction } from 'hardhat-deploy/types'
-import { BOOK_MANAGER, deployWithVerify, SAFE_WALLET } from '../utils'
-import { getChain, isDevelopmentNetwork } from '@nomicfoundation/hardhat-viem/internal/chains'
-import { Address } from 'viem'
+
+import { deployWithVerify, getChainId, requireNetworkConfig } from '../utils'
 
 const deployFunction: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
-  const { deployments, getNamedAccounts, network } = hre
-  const chain = await getChain(network.provider)
-  const deployer = (await getNamedAccounts())['deployer'] as Address
+  const { deployments, getNamedAccounts } = hre
+  const chainId = await getChainId(hre)
+  const networkConfig = requireNetworkConfig(chainId)
+  const deployer = (await getNamedAccounts()).deployer
 
   if (await deployments.getOrNull('Arbitrage')) {
     return
   }
 
-  let owner: Address
-  if (chain.testnet || isDevelopmentNetwork(chain.id)) {
-    owner = deployer
-  } else {
-    owner = SAFE_WALLET[chain.id] // Safe
-    if (owner == undefined) {
-      throw new Error('Unknown chain')
-    }
+  const bookManager =
+    networkConfig.bookManager ?? (await deployments.getOrNull('BookManager'))?.address
+  if (!bookManager) {
+    throw new Error('BookManager address is required before deploying Arbitrage')
   }
 
-  await deployWithVerify(hre, 'Arbitrage', [BOOK_MANAGER[chain.id], owner])
+  const owner = networkConfig.safeWallet ?? deployer
+
+  await deployWithVerify(hre, 'Arbitrage', [bookManager, owner], {
+    contract: 'src/Arbitrage.sol:Arbitrage',
+    from: deployer,
+  })
 }
 
 deployFunction.tags = ['Arbitrage']
