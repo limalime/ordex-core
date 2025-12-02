@@ -1,19 +1,29 @@
 import { HardhatRuntimeEnvironment } from 'hardhat/types'
 import { DeployFunction } from 'hardhat-deploy/types'
-import { BOOK_MANAGER, deployCreate3WithVerify } from '../utils'
-import { getChain } from '@nomicfoundation/hardhat-viem/internal/chains'
-import { Address } from 'viem'
+
+import { deployWithVerify, formatSalt, getChainId, requireNetworkConfig } from '../utils'
 
 const deployFunction: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
-  const { deployments, getNamedAccounts, network } = hre
+  const { deployments, getNamedAccounts } = hre
   if (await deployments.getOrNull('Controller')) {
     return
   }
 
-  const chain = await getChain(network.provider)
+  const chainId = await getChainId(hre)
+  const networkConfig = requireNetworkConfig(chainId)
 
   const { deployer } = await getNamedAccounts()
-  await deployCreate3WithVerify(deployer as Address, 0xfffffn + 6n, 'Controller', [BOOK_MANAGER[chain.id]])
+  const bookManager =
+    networkConfig.bookManager ?? (await deployments.getOrNull('BookManager'))?.address
+  if (!bookManager) {
+    throw new Error('BookManager address is required before deploying Controller')
+  }
+
+  await deployWithVerify(hre, 'Controller', [bookManager], {
+    contract: 'src/Controller.sol:Controller',
+    deterministicDeployment: formatSalt(0xfffffn + 6n),
+    from: deployer,
+  })
 }
 
 deployFunction.tags = ['Controller']

@@ -1,45 +1,40 @@
 import { HardhatRuntimeEnvironment } from 'hardhat/types'
 import { DeployFunction } from 'hardhat-deploy/types'
-import { deployWithVerify, BOOK_MANAGER, deployCreate3WithVerify, SAFE_WALLET } from '../utils'
-import { getChain, isDevelopmentNetwork } from '@nomicfoundation/hardhat-viem/internal/chains'
-import { Address, encodeFunctionData } from 'viem'
-import { monadPrivateMainnet } from '../utils/chains'
+
+import { deployWithVerify, encodeInitialization, formatSalt, getChainId, requireNetworkConfig } from '../utils'
 
 const deployFunction: DeployFunction = async function (hre: HardhatRuntimeEnvironment) {
-  const { deployments, getNamedAccounts, network } = hre
-  const chain = await getChain(network.provider)
-  const deployer = (await getNamedAccounts())['deployer'] as Address
+  const { deployments, getNamedAccounts } = hre
+  const chainId = await getChainId(hre)
+  const networkConfig = requireNetworkConfig(chainId)
+  const deployer = (await getNamedAccounts()).deployer
 
   if (await deployments.getOrNull('BookViewer_Implementation')) {
     return
   }
 
-  let owner: Address = '0x'
-  if (chain.testnet || isDevelopmentNetwork(chain.id)) {
-    owner = deployer
-  } else if (chain.id === monadPrivateMainnet.id) {
-    owner = deployer
-  } else {
-    owner = SAFE_WALLET[chain.id] // Safe
-    if (owner == undefined) {
-      throw new Error('Unknown chain')
-    }
+  const bookManager =
+    networkConfig.bookManager ?? (await deployments.getOrNull('BookManager'))?.address
+  if (!bookManager) {
+    throw new Error('BookManager address is required before deploying BookViewer')
   }
 
-  const implementation = (await deployWithVerify(hre, 'BookViewer_Implementation', [BOOK_MANAGER[chain.id]], {
-    contract: 'BookViewer',
-  })) as Address
+  const owner = networkConfig.safeWallet ?? deployer
 
-  let viewer = (await deployments.getOrNull('BookViewer'))?.address
+  const implementation = (await deployWithVerify(hre, 'BookViewer_Implementation', [bookManager], {
+    contract: 'src/BookViewer.sol:BookViewer',
+    from: deployer,
+  })) as string
+
   const bookViewerArtifact = await hre.artifacts.readArtifact('BookViewer')
+  let viewer = (await deployments.getOrNull('BookViewer'))?.address
+
   if (!viewer) {
-    const initData = encodeFunctionData({
-      abi: bookViewerArtifact.abi,
-      functionName: '__BookViewer_init',
-      args: [owner],
-    })
-    viewer = await deployCreate3WithVerify(deployer, 0xffffn + 6n, 'BookViewer_Proxy', [implementation, initData], {
-      contract: 'ERC1967Proxy',
+    const initData = encodeInitialization(bookViewerArtifact.abi, '__BookViewer_init', [owner])
+    viewer = await deployWithVerify(hre, 'BookViewer_Proxy', [implementation, initData], {
+      contract: '@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol:ERC1967Proxy',
+      deterministicDeployment: formatSalt(0xffffn + 6n),
+      from: deployer,
     })
   }
 
